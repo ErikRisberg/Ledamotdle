@@ -1,34 +1,13 @@
 import './style.css'
 import type { Ledamot } from './types'
+import { PARTY_LABELS, PARTY_LOGOS } from './parties'
+import { fetchGlobalStats, loadLocalStats, recordGuess } from './stats'
+import { renderStats } from './statsView'
 
 
 const CORRECT_CLASSES = ["ring-2", "ring-emerald-400", "bg-emerald-500/20"];
 const WRONG_CLASSES = ["ring-2", "ring-rose-400", "bg-rose-500/20"];
 const RESET_CLASSES = ["ring-2", "ring-1", "ring-emerald-400", "bg-emerald-500/20", "ring-rose-400", "bg-rose-500/20", "ring-white/10"];
-
-
-const PARTY_LABELS: Record<string, string> = {
-  S: "Socialdemokraterna",
-  M: "Moderaterna",
-  SD: "Sverigedemokraterna",
-  C: "Centerpartiet",
-  V: "Vänsterpartiet",
-  KD: "Kristdemokraterna",
-  MP: "Miljöpartiet",
-  L: "Liberalerna",
-  "-": "Oberoende"
-}
-
-const PARTY_LOGOS: Record<string, string> = {
-  S: "s_logo",
-  M: "m_logo",
-  SD: "sd_logo",
-  C: "c_logo",
-  V: "v_logo",
-  KD: "kd_logo",
-  MP: "mp_logo",
-  L: "l_logo",
-}
 
 
 function el<T extends HTMLElement>(id: string): T {
@@ -73,6 +52,12 @@ function mountLayout(root: HTMLElement) {
             ♾️ Endless
           </button>
           <p class="text-base text-slate-500">Behöver jag ens förklara den här?</p>
+        </div>
+        <div class="space-y-1">
+          <button data-open-stats class="w-64 rounded-xl px-6 py-4 text-sm font-semibold bg-slate-800 hover:bg-slate-700 ring-1 ring-white/10 block mx-auto">
+            📊 Statistik
+          </button>
+          <p class="text-base text-slate-500">Vilka partier blandar folk ihop?</p>
         </div>
       </div>
     </div>
@@ -127,12 +112,21 @@ function mountLayout(root: HTMLElement) {
               class="rounded-xl px-6 py-3 text-sm font-semibold bg-slate-800 hover:bg-slate-700 ring-1 ring-white/10">
               Dela resultat 📤
             </button>
+            <button data-open-stats
+              class="rounded-xl px-6 py-3 text-sm font-semibold bg-slate-800 hover:bg-slate-700 ring-1 ring-white/10">
+              Statistik 📊
+            </button>
           </div>
 
           <div class="mt-5 flex items-center justify-between">
             <button id="reset"
               class="rounded-xl px-3 py-2 text-sm font-medium bg-slate-800 hover:bg-slate-700 ring-1 ring-white/10">
               Reset
+            </button>
+
+            <button id="game-stats" data-open-stats
+              class="rounded-xl px-3 py-2 text-sm font-medium bg-slate-800 hover:bg-slate-700 ring-1 ring-white/10">
+              Statistik 📊
             </button>
 
             <button id="share"
@@ -144,6 +138,22 @@ function mountLayout(root: HTMLElement) {
         </div>
       </div>
     </div>
+  </div>
+</div>
+<div id="stats" class="hidden min-h-screen bg-slate-950 text-slate-100">
+  <div class="mx-auto w-full max-w-xl px-4 py-6 space-y-5">
+    <div class="flex items-center gap-3">
+      <button id="stats-back" type="button" aria-label="Tillbaka"
+        class="rounded-xl px-3 py-2 text-sm font-medium bg-slate-800 hover:bg-slate-700 ring-1 ring-white/10">
+        ← Tillbaka
+      </button>
+      <h1 class="text-2xl font-semibold tracking-tight">Statistik</h1>
+    </div>
+    <div role="tablist" class="grid grid-cols-2 gap-1 rounded-xl bg-slate-900 p-1 ring-1 ring-white/10">
+      <button role="tab" data-tab="mine" type="button" class="rounded-lg px-3 py-2 text-sm font-semibold">Mina</button>
+      <button role="tab" data-tab="all" type="button" class="rounded-lg px-3 py-2 text-sm font-semibold">Alla spelare</button>
+    </div>
+    <div id="stats-content" role="tabpanel"></div>
   </div>
 </div>
   `;
@@ -196,6 +206,10 @@ async function main() {
   const endScore = el<HTMLSpanElement>("end-score");
   const endStreak = el<HTMLSpanElement>("end-streak");
   const endShareBtn = el<HTMLButtonElement>("end-share");
+  const gameStatsBtn = el<HTMLButtonElement>("game-stats");
+  const statsView = el<HTMLDivElement>("stats");
+  const statsContent = el<HTMLDivElement>("stats-content");
+  const statsTabs = [...statsView.querySelectorAll<HTMLButtonElement>("[data-tab]")];
 
 
 
@@ -412,9 +426,11 @@ async function main() {
     if (mode === "daily") {
       resetBtn.classList.add("hidden");
       shareBtn.classList.add("hidden");
+      gameStatsBtn.classList.add("hidden");
     } else {
       resetBtn.classList.remove("hidden");
       shareBtn.classList.remove("hidden");
+      gameStatsBtn.classList.remove("hidden");
     }
 
     const next = takeUpcoming();
@@ -460,6 +476,7 @@ async function main() {
     reveal.textContent = `${current.namn} — ${PARTY_LABELS[current.party] ?? current.party}`;
     
     const correct = party === current.party;
+    recordGuess(current, party, mode);
     if (mode === "daily" && currentDailyIndex !== null) {
       dailyResults[currentDailyIndex] = correct;
     }
@@ -536,6 +553,66 @@ async function main() {
       endShareBtn.textContent = "Kopierat! ✅";
       setTimeout(() => endShareBtn.textContent = "Dela resultat 📤", 2000);
     });
+  });
+
+  type StatsTab = "mine" | "all";
+  let statsReturnTo: HTMLElement = menu;
+  let statsRequest = 0;
+
+  function selectStatsTab(tab: StatsTab) {
+    for (const t of statsTabs) {
+      const active = t.dataset.tab === tab;
+      t.setAttribute("aria-selected", String(active));
+      t.classList.toggle("bg-slate-700", active);
+      t.classList.toggle("text-white", active);
+      t.classList.toggle("text-slate-400", !active);
+    }
+
+    const request = ++statsRequest;
+    if (tab === "mine") {
+      renderStats(statsContent, loadLocalStats(), members, {
+        minMemberGuesses: 1,
+        minPartyGuesses: 3,
+        emptyText: "Du har inte gissat något än. Spela en runda så dyker din statistik upp här!",
+      });
+      return;
+    }
+
+    statsContent.innerHTML = `<p class="py-16 text-center text-slate-400">Laddar…</p>`;
+    fetchGlobalStats()
+      .then((data) => {
+        if (request !== statsRequest) return; // user switched tab meanwhile
+        renderStats(statsContent, data, members, {
+          minMemberGuesses: 5,
+          minPartyGuesses: 20,
+          emptyText: "Ingen har gissat något än.",
+        });
+      })
+      .catch((err) => {
+        if (request !== statsRequest) return;
+        console.error(err);
+        statsContent.innerHTML = `<p class="py-16 text-center text-slate-400">Kunde inte hämta statistiken just nu.</p>`;
+      });
+  }
+
+  function openStats() {
+    statsReturnTo = game.classList.contains("hidden") ? menu : game;
+    statsReturnTo.classList.add("hidden");
+    statsView.classList.remove("hidden");
+    window.scrollTo(0, 0);
+    selectStatsTab("mine");
+  }
+
+  for (const btn of document.querySelectorAll<HTMLButtonElement>("[data-open-stats]")) {
+    btn.addEventListener("click", openStats);
+  }
+  for (const t of statsTabs) {
+    t.addEventListener("click", () => selectStatsTab(t.dataset.tab as StatsTab));
+  }
+  el<HTMLButtonElement>("stats-back").addEventListener("click", () => {
+    statsRequest++;
+    statsView.classList.add("hidden");
+    statsReturnTo.classList.remove("hidden");
   });
 
   startDailyTimer();
